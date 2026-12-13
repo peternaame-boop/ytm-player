@@ -381,3 +381,40 @@ async def test_an_unconfirmed_add_after_creating_keeps_the_picker_owned():
             await _assert_owned_for_good(app, pilot, picker, calls)
             await _assert_guidance_survives_filtering(app, pilot, picker, calls, guidance)
             app.ytmusic.create_playlist.assert_awaited_once()
+
+
+async def test_jk_navigates_playlist_list() -> None:
+    a, b, c = _patches()
+    with a, b, c:
+        app = _Host()
+        async with app.run_test() as pilot:
+            picker = await _ready(app, pilot)
+            list_view = _view(picker)
+            assert app.focused is list_view
+
+            await pilot.press("down")
+            assert list_view.index == 0
+
+            await pilot.press("j")
+            assert list_view.index == 1
+            await pilot.press("j")
+            assert list_view.index == 2
+
+            await pilot.press("k")
+            assert list_view.index == 1
+            await pilot.press("k")
+            assert list_view.index == 0
+
+
+async def test_jk_types_in_filter_input_when_focused() -> None:
+    a, b, c = _patches()
+    with a, b, c:
+        app = _Host()
+        async with app.run_test() as pilot:
+            picker = await _ready(app, pilot)
+            filter_input = picker.query_one("#filter-input", Input)
+            filter_input.focus()
+            await pilot.pause()
+
+            await pilot.press("j", "k")
+            assert filter_input.value == "jk"
