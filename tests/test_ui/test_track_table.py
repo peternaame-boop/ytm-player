@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
+import pytest
 from textual.app import App, ComposeResult
+from textual.theme import Theme
 
 from ytm_player.config.keymap import Action
+from ytm_player.ui.theme import YTM_DARK
 from ytm_player.ui.widgets.track_table import TrackTable
 
 
@@ -19,6 +24,75 @@ class _Host(App):
 
 def _column_keys(table: TrackTable) -> set[str]:
     return {c.value for c in table.columns if c.value is not None}
+
+
+@pytest.mark.parametrize(
+    "host, theme",
+    [
+        (App, YTM_DARK),
+        (App, replace(YTM_DARK, primary="#ffb781", accent="#c7ca95")),
+        (_Host, YTM_DARK),
+    ],
+    ids=["ytm-dark", "peach", "selected-item-only"],
+)
+@pytest.mark.parametrize("focused", [True, False], ids=["focused", "unfocused"])
+async def test_selected_play_marker_uses_theme_highlight(
+    host: type[App], theme: Theme, focused: bool
+):
+    """Only stock ytm-dark keeps the contrasting red play badge (#239)."""
+
+    app = host()
+    app.register_theme(theme)
+    app.theme = theme.name
+    async with app.run_test(size=(120, 24)) as pilot:
+        table = TrackTable(show_index=True, show_album=False)
+        await app.mount(table)
+        table.load_tracks([{"video_id": "a", "title": "Song", "artist": "Artist"}])
+        table.set_playing("a")
+        app.set_focus(table if focused else None)
+        await pilot.pause()
+        assert table.has_focus is focused
+
+        row = table.render_line(table.header_height)
+
+        def style_for(text: str):
+            return next(s.style for s in row if text in s.text and s.style)
+
+        marker = style_for("▶")
+        title = style_for("Song")
+        assert style_for("1").bgcolor == title.bgcolor
+        if host is App and theme is YTM_DARK:
+            assert marker.bgcolor.name == "#e63533"
+            assert marker.color.name == "#ffffff"
+        else:
+            assert marker.bgcolor == title.bgcolor
+            assert marker.color == title.color
+        assert marker.color != marker.bgcolor
+
+
+async def test_play_marker_follows_playback_independently_of_cursor():
+    app = _Host()
+    async with app.run_test(size=(120, 24)) as pilot:
+        table = TrackTable(show_album=False)
+        await app.mount(table)
+        table.load_tracks(
+            [
+                {"video_id": "a", "title": "First", "artist": "Artist"},
+                {"video_id": "b", "title": "Second", "artist": "Artist"},
+            ]
+        )
+        table.set_playing("a")
+        table.move_cursor(row=1)
+        await pilot.pause()
+        assert table.cursor_row == 1
+        first = table.header_height
+        assert "▶" in table.render_line(first).text
+        assert "▶" not in table.render_line(first + 1).text
+
+        table.set_playing("b")
+        await pilot.pause()
+        assert "▶" not in table.render_line(first).text
+        assert "▶" in table.render_line(first + 1).text
 
 
 async def test_load_tracks_immediately_after_construction():
