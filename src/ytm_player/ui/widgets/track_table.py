@@ -11,6 +11,7 @@ from rich.text import Text
 from textual.events import Click, MouseDown, MouseMove, MouseUp
 from textual.geometry import Size
 from textual.message import Message
+from textual.theme import Theme
 from textual.timer import Timer
 from textual.widgets import DataTable
 from textual.widgets.data_table import Column, RowKey
@@ -18,6 +19,7 @@ from textual.widgets.data_table import Column, RowKey
 from ytm_player.config import Action
 from ytm_player.config.settings import get_settings
 from ytm_player.ui.selection_info_bar import SelectionChanged
+from ytm_player.ui.theme import YTM_DARK
 from ytm_player.utils.formatting import extract_artist, extract_duration, format_duration
 
 logger = logging.getLogger(__name__)
@@ -65,8 +67,13 @@ class TrackTable(DataTable):
         height: 1fr;
         width: 1fr;
     }
-    TrackTable > .datatable--cursor {
+    TrackTable > .datatable--cursor,
+    TrackTable.-continuous-highlight > .datatable--header-cursor {
         background: $selected-item;
+    }
+    TrackTable.-continuous-highlight:focus > .datatable--header-cursor {
+        background: $block-cursor-background;
+        color: $block-cursor-foreground;
     }
     TrackTable.-marked {
         border-bottom: hkey $accent;
@@ -291,6 +298,18 @@ class TrackTable(DataTable):
     # -- Setup ------------------------------------------------------------
 
     def on_mount(self) -> None:
+        # A theme.toml override can change the palette without renaming ytm-dark.
+        def sync_highlight(_theme: Theme | None = None) -> None:
+            stock = (
+                self.app.current_theme == YTM_DARK
+                and self.app.get_css_variables()["selected-item"]
+                == YTM_DARK.variables["selected-item"]
+            )
+            self.set_class(not stock, "-continuous-highlight")
+
+        sync_highlight()
+        self.app.theme_changed_signal.subscribe(self, sync_highlight)
+
         # Pick up the currently-playing video_id from the app's player so
         # the playing-row highlight survives navigating away and back.
         try:
@@ -305,6 +324,9 @@ class TrackTable(DataTable):
                 self._highlight_playing()
         except Exception:
             logger.debug("Failed to pick up current playing track on mount", exc_info=True)
+
+    def on_unmount(self) -> None:
+        self.app.theme_changed_signal.unsubscribe(self)
 
     def _setup_columns(self) -> None:
         """Add the standard track table columns."""
@@ -696,12 +718,6 @@ class TrackTable(DataTable):
             except Exception:
                 logger.debug("Failed to set row label", exc_info=True)
 
-        # Resolve the theme's text color for the ▶ glyph. Normalize to
-        # #rrggbb so Rich always parses (Textual may emit rgb(...) form).
-        from textual.color import Color
-
-        from ytm_player.ui.theme import get_theme
-
         # Restore the old row: plain data cells + blank label.
         if old_index is not None and old_index < len(self._row_keys):
             row_key = self._row_keys[old_index]
@@ -729,11 +745,7 @@ class TrackTable(DataTable):
                     self.update_cell(row_key, col_key, value)
             except Exception:
                 logger.debug("Failed to style row %d cells", new_index, exc_info=True)
-            try:
-                text_hex = Color.parse(get_theme().text or "#ffffff").hex
-            except Exception:
-                text_hex = "#ffffff"
-            _set_row_label(row_key, Text("▶", style=f"bold {text_hex}"))
+            _set_row_label(row_key, Text("▶", style="bold"))
 
         self._playing_index = new_index
 
