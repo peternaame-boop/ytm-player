@@ -10,6 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 **Fixes**
 
+- Support `j`/`k` vim-style cursor navigation in the Add to Playlist picker while preserving `j`/`k` typing in its filter input ([#220](https://github.com/peternaame-boop/ytm-player/issues/220)).
 - The ▶ play indicator now matches the selected row on custom palettes, even when focus moves to the sidebar. The default `ytm-dark` palette keeps its red play badge ([#239](https://github.com/peternaame-boop/ytm-player/issues/239)).
 
 ---
