@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from ytm_player.services.macos_app import hide_dock_icon
+from ytm_player.services.yt_dlp_options import normalize_cafile
 from ytm_player.utils.compat import StrEnum, auto
 
 if sys.platform == "win32":
@@ -164,6 +165,27 @@ def _bind_address(url: str) -> str | None:
     except ValueError:
         return None
     return "0.0.0.0" if version == 4 else "::"
+
+
+def _resolve_tls_ca_file(ca_bundle: str | None) -> tuple[str | None, bool]:
+    """Return ``(ca_path, is_explicit)`` for mpv's FFmpeg TLS backend.
+
+    Explicit ``SSL_CERT_FILE`` / ``[yt_dlp] ca_bundle`` settings apply on every
+    platform. On Windows, when neither is set, fall back to ``certifi`` so
+    FFmpeg's OpenSSL backend has a CA store when ``curl-enabled=no`` (#243).
+    """
+    explicit = normalize_cafile(os.environ.get("SSL_CERT_FILE")) or normalize_cafile(ca_bundle)
+    if explicit:
+        return explicit, True
+    if sys.platform == "win32":
+        try:
+            import certifi
+
+            ca = certifi.where()
+        except Exception:
+            return None, False
+        return (ca or None), False
+    return None, False
 
 
 class PlayerEvent(StrEnum):
@@ -324,6 +346,16 @@ class Player:
             instance["curl-max-request-size"] = 10485760
         except AttributeError:
             logger.debug("curl-max-request-size not available on this mpv")
+
+        # Supply a CA bundle for mpv's FFmpeg TLS backend: explicit config/env
+        # always wins; on Windows fall back to certifi if tls-ca-file is empty (#243).
+        ca_file, is_explicit = _resolve_tls_ca_file(settings.yt_dlp.ca_bundle)
+        if ca_file:
+            try:
+                if is_explicit or not instance["tls-ca-file"]:
+                    instance["tls-ca-file"] = ca_file
+            except Exception:
+                logger.debug("Failed to set tls-ca-file")
 
         # Enable gapless playback if configured.
         if settings.playback.gapless:

@@ -10,6 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 **Fixes**
 
+- On Windows, HTTPS streams no longer fail TLS verification when `curl-enabled=no` routes playback through mpv's FFmpeg backend without a default CA store. Configured `ca_bundle` (and `SSL_CERT_FILE`) take precedence on all platforms, and Windows falls back to `certifi` when `tls-ca-file` is empty ([#243](https://github.com/peternaame-boop/ytm-player/issues/243)).
 - The ▶ play indicator now matches the selected row on custom palettes, even when focus moves to the sidebar. The default `ytm-dark` palette keeps its red play badge ([#239](https://github.com/peternaame-boop/ytm-player/issues/239)).
 
 ---
