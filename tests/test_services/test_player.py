@@ -1039,3 +1039,113 @@ class TestStreamAddressFamily:
             options="stream-lavf-o=[request_size=10485760,multiple_requests=1,local_addr=0.0.0.0]",
         )
         assert player._current_entry_id == 11
+
+
+class TestMpvTlsCaFile:
+    """Windows FFmpeg backend needs a CA bundle when curl-enabled=no (#243)."""
+
+    def _init_with_fake_mpv(
+        self,
+        monkeypatch,
+        *,
+        platform: str,
+        ca_bundle: str = "",
+        initial_ca: str = "",
+        env_ca: str | None = None,
+        raise_on_set: bool = False,
+    ):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from ytm_player.services.player import Player
+
+        store: dict[str, object] = {"tls-ca-file": initial_ca}
+
+        class FakeMpv:
+            def __getitem__(self, key: str) -> object:
+                if raise_on_set:
+                    raise AttributeError(key)
+                return store.get(key, "")
+
+            def __setitem__(self, key: str, value: object) -> None:
+                if raise_on_set and key == "tls-ca-file":
+                    raise AttributeError(key)
+                store[key] = value
+
+            def observe_property(self, *_args: object) -> None:
+                pass
+
+            def event_callback(self, *_args: object):
+                return lambda fn: fn
+
+        monkeypatch.setattr("ytm_player.services.player.mpv.MPV", lambda **_kw: FakeMpv())
+        monkeypatch.setattr(sys, "platform", platform)
+        fake_settings = SimpleNamespace(
+            playback=SimpleNamespace(gapless=False),
+            yt_dlp=SimpleNamespace(ca_bundle=ca_bundle),
+        )
+        monkeypatch.setattr("ytm_player.config.settings.get_settings", lambda: fake_settings)
+        if env_ca is None:
+            monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+        else:
+            monkeypatch.setenv("SSL_CERT_FILE", env_ca)
+
+        fake_certifi = SimpleNamespace(where=lambda: r"C:\certs\cacert.pem")
+        monkeypatch.setitem(sys.modules, "certifi", fake_certifi)
+
+        Player._instance = None
+        try:
+            # Avoid running Windows/POSIX locale mutation failures if platform is mocked.
+            with (
+                patch("ytm_player.services.player.locale.setlocale"),
+                patch("ctypes.CDLL", MagicMock()),
+            ):
+                Player()
+        finally:
+            Player._instance = None
+        return store
+
+    def test_windows_sets_certifi_when_tls_ca_file_is_empty(self, monkeypatch):
+        store = self._init_with_fake_mpv(monkeypatch, platform="win32", initial_ca="")
+        assert store["tls-ca-file"] == r"C:\certs\cacert.pem"
+
+    def test_windows_preserves_existing_tls_ca_file(self, monkeypatch):
+        store = self._init_with_fake_mpv(
+            monkeypatch, platform="win32", initial_ca=r"C:\existing\ca.pem"
+        )
+        assert store["tls-ca-file"] == r"C:\existing\ca.pem"
+
+    @pytest.mark.parametrize("platform", ["win32", "linux"])
+    def test_configured_ca_bundle_overrides_certifi_on_any_platform(self, monkeypatch, platform):
+        store = self._init_with_fake_mpv(
+            monkeypatch,
+            platform=platform,
+            ca_bundle="~/custom-ca.pem",
+            initial_ca=r"C:\existing\ca.pem",
+        )
+        from pathlib import Path
+
+        assert store["tls-ca-file"] == str(Path("~/custom-ca.pem").expanduser())
+
+    def test_ssl_cert_file_env_takes_precedence_over_ca_bundle(self, monkeypatch):
+        store = self._init_with_fake_mpv(
+            monkeypatch,
+            platform="win32",
+            ca_bundle="/config/ca.pem",
+            env_ca="/env/ca.pem",
+        )
+        from pathlib import Path
+
+        assert store["tls-ca-file"] == str(Path("/env/ca.pem"))
+
+    @pytest.mark.parametrize("platform", ["linux", "darwin"])
+    def test_non_windows_without_explicit_ca_leaves_tls_ca_file_untouched(
+        self, monkeypatch, platform
+    ):
+        store = self._init_with_fake_mpv(monkeypatch, platform=platform, initial_ca="")
+        assert store["tls-ca-file"] == ""
+
+    def test_missing_tls_ca_file_option_does_not_break_init(self, monkeypatch):
+        store = self._init_with_fake_mpv(monkeypatch, platform="win32", raise_on_set=True)
+        assert store["tls-ca-file"] == ""
