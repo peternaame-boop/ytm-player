@@ -185,6 +185,8 @@ enabled = true
 enabled = false              # requires `pip install ytm-player[discord]`
 client_id = ""               # blank uses the bundled app; set your own
                              # Discord application ID to publish under it
+status_display_type = "name" # "name" ("YouTube Music"), "artist", or "track"
+                             # (requires pypresence >= 4.5.0 for non-default)
 ```
 
 ### `[lyrics]`

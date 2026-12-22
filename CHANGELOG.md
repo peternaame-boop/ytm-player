@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+**New features**
+
+- Add `[discord] status_display_type` (`"name"`, `"artist"`, or `"track"`) to control whether Discord Rich Presence displays `"YouTube Music"`, the artist name, or the song title when `pypresence>=4.5.0` is installed ([#237](https://github.com/peternaame-boop/ytm-player/issues/237)).
+
 **Fixes**
 
 - The ▶ play indicator now matches the selected row on custom palettes, even when focus moves to the sidebar. The default `ytm-dark` palette keeps its red play badge ([#239](https://github.com/peternaame-boop/ytm-player/issues/239)).

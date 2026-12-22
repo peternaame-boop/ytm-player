@@ -137,6 +137,9 @@ class DiscordSettings:
     # Empty = use the bundled "YouTube Music" app; set to your own Discord
     # application ID to publish Rich Presence under your own app.
     client_id: str = ""
+    # Which field Discord shows in the profile status line:
+    # "name" ("YouTube Music"), "artist" (like Spotify), or "track".
+    status_display_type: str = "name"
 
 
 @dataclass
