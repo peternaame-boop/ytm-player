@@ -8,7 +8,7 @@ from types import ModuleType, SimpleNamespace
 from ytm_player.services.discord_rpc import DEFAULT_DISCORD_CLIENT_ID, DiscordRPC
 
 
-def _install_fake_pypresence(monkeypatch):
+def _install_fake_pypresence(monkeypatch, *, with_status_display_type: bool = True):
     class FakePresence:
         instances: list[FakePresence] = []
         update_failures = 0
@@ -41,8 +41,18 @@ def _install_fake_pypresence(monkeypatch):
                 raise RuntimeError("pipe closed")
 
     fake = ModuleType("pypresence")
-    fake.AioPresence = FakePresence
-    fake.ActivityType = SimpleNamespace(LISTENING="listening")
+    setattr(fake, "AioPresence", FakePresence)
+    setattr(fake, "ActivityType", SimpleNamespace(LISTENING="listening"))
+    if with_status_display_type:
+        setattr(
+            fake,
+            "StatusDisplayType",
+            SimpleNamespace(
+                NAME="name_enum",
+                STATE="state_enum",
+                DETAILS="details_enum",
+            ),
+        )
     monkeypatch.setitem(sys.modules, "pypresence", fake)
     return FakePresence
 
@@ -67,6 +77,40 @@ class TestDiscordRPCInit:
         """Empty or whitespace-only client_id falls back to the default (#88)."""
         assert DiscordRPC(client_id="")._client_id == DEFAULT_DISCORD_CLIENT_ID
         assert DiscordRPC(client_id="   ")._client_id == DEFAULT_DISCORD_CLIENT_ID
+
+    def test_status_display_type_normalization_and_fallback(self, caplog):
+        assert DiscordRPC()._status_display_type == "name"
+        assert DiscordRPC(status_display_type="  ARTIST ")._status_display_type == "artist"
+        assert DiscordRPC(status_display_type="track")._status_display_type == "track"
+        assert DiscordRPC(status_display_type="bogus")._status_display_type == "name"
+        assert "bogus" in caplog.text
+
+
+class TestDiscordRPCStatusDisplayType:
+    async def test_update_passes_status_display_type_enum(self, monkeypatch):
+        fake_presence = _install_fake_pypresence(monkeypatch)
+        for mode, expected in (
+            ("name", "name_enum"),
+            ("artist", "state_enum"),
+            ("track", "details_enum"),
+        ):
+            fake_presence.instances.clear()
+            rpc = DiscordRPC(client_id="123", status_display_type=mode)
+            await rpc.update(title="Song", artist="Artist", album="Album", duration=180)
+            assert fake_presence.instances[0].updates[0]["status_display_type"] == expected
+
+    async def test_update_handles_missing_status_display_type_gracefully(self, monkeypatch, caplog):
+        fake_presence = _install_fake_pypresence(monkeypatch, with_status_display_type=False)
+        rpc = DiscordRPC(client_id="123", status_display_type="artist")
+
+        await rpc.update(title="Song", artist="Artist", album="Album", duration=180)
+        await rpc.update(title="Song 2", artist="Artist", album="Album", duration=180)
+
+        payload = fake_presence.instances[0].updates[0]
+        assert "status_display_type" not in payload
+        assert payload["details"] == "Song"
+        assert payload["state"] == "Artist"
+        assert caplog.text.count("lacks StatusDisplayType") == 1
 
 
 class TestDiscordRPCReconnect:
