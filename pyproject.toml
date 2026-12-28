@@ -51,6 +51,10 @@ dependencies = [
     "packaging>=21.0",
     "Pillow>=10.0",
     "pynput>=1.7.6; sys_platform == 'win32'",
+    # FFmpeg's OpenSSL backend in Windows libmpv builds can lack a default CA
+    # store when curl-enabled=no forces playback through FFmpeg (#243).
+    # 2024.7.4 dropped the distrusted GLOBALTRUST root (CVE-2024-39689).
+    "certifi>=2024.7.4; sys_platform == 'win32'",
     "pyobjc-framework-MediaPlayer>=11.0; sys_platform == 'darwin'",
     "pyobjc-framework-Quartz>=11.0; sys_platform == 'darwin'",
     "tomli>=2.0; python_version < '3.11'",

@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import ssl
+import sys
 import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import certifi
 import pytest
 
 
@@ -1039,3 +1043,189 @@ class TestStreamAddressFamily:
             options="stream-lavf-o=[request_size=10485760,multiple_requests=1,local_addr=0.0.0.0]",
         )
         assert player._current_entry_id == 11
+
+
+# Self-signed, valid until 2126; the private key was never stored.
+PRIVATE_ROOT = """\
+-----BEGIN CERTIFICATE-----
+MIIBljCCATugAwIBAgIUOLp21zMSaM/NJV2prwGPQCKneG0wCgYIKoZIzj0EAwIw
+HzEdMBsGA1UEAwwUeXRtLXBsYXllciB0ZXN0IHJvb3QwIBcNMjYxMjI4MTQzMDI5
+WhgPMjEyNjEyMDQxNDMwMjlaMB8xHTAbBgNVBAMMFHl0bS1wbGF5ZXIgdGVzdCBy
+b290MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHJZeQEtlA0djxhgTfnwvvx3z
+1qq57stS0xjC2WM8OYgjnGmHeBLTlVBp/uUMtwuTeyMGDMEWq0gN2oK7cSAGwaNT
+MFEwHQYDVR0OBBYEFLIL6xWvufzJscFZVM55tNrsROFVMB8GA1UdIwQYMBaAFLIL
+6xWvufzJscFZVM55tNrsROFVMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwID
+SQAwRgIhAPWNy6VX4crbsEkdvcoF6YvBMQu3qrEXAmI8h/VtAbf2AiEAgoXyWmG0
+BlqiCcASXMQFnkdond1J18u+NAMBoa5IGWE=
+-----END CERTIFICATE-----
+"""
+SERVER_AUTH = "1.3.6.1.5.5.7.3.1"
+
+
+class TestMpvTlsCaFile:
+    """Windows FFmpeg backend needs a CA bundle when curl-enabled=no (#243)."""
+
+    @pytest.fixture
+    def bundle(self, monkeypatch, tmp_path):
+        path = tmp_path / "local" / "ca-bundle.pem"
+        monkeypatch.setattr("ytm_player.services.player.CA_BUNDLE_FILE", path)
+        return path
+
+    @staticmethod
+    def _roots(cafile):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(cafile=cafile)
+        return set(context.get_ca_certs(binary_form=True))
+
+    @pytest.fixture
+    def start(self, monkeypatch, bundle):
+        """Start a Player on a fake mpv; return its tls-ca-file afterwards."""
+        from ytm_player.services import player as module
+
+        monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+
+        def _start(platform, *, ca_bundle="", initial="", store=(), fail_get=False, fail_set=False):
+            options = {"tls-ca-file": initial}
+
+            class FakeMpv:
+                def __getitem__(self, key):
+                    if fail_get and key == "tls-ca-file":
+                        raise AttributeError(key)
+                    return options.get(key, "")
+
+                def __setitem__(self, key, value):
+                    if fail_set and key == "tls-ca-file":
+                        raise AttributeError(key)
+                    options[key] = value
+
+                def observe_property(self, *_args):
+                    pass
+
+                def event_callback(self, *_args):
+                    return lambda fn: fn
+
+            monkeypatch.setattr(module.mpv, "MPV", lambda **_kw: FakeMpv())
+            monkeypatch.setattr(sys, "platform", platform)
+            if not callable(store):
+                entries = list(store)
+                store = lambda _name: entries  # noqa: E731
+            monkeypatch.setattr(ssl, "enum_certificates", store, raising=False)
+            settings = SimpleNamespace(
+                playback=SimpleNamespace(gapless=False),
+                yt_dlp=SimpleNamespace(ca_bundle=ca_bundle),
+            )
+            monkeypatch.setattr("ytm_player.config.settings.get_settings", lambda: settings)
+            module.Player._instance = None
+            try:
+                with patch.object(module.locale, "setlocale"), patch("ctypes.CDLL"):
+                    module.Player()
+            finally:
+                module.Player._instance = None
+            return options["tls-ca-file"]
+
+        return _start
+
+    @pytest.fixture
+    def root_file(self, tmp_path):
+        path = tmp_path / "corporate.pem"
+        path.write_text(PRIVATE_ROOT)
+        return path
+
+    def test_windows_adds_its_trusted_roots_to_certifi(self, start, bundle):
+        der = ssl.PEM_cert_to_DER_cert(PRIVATE_ROOT)
+        for trust in (True, {SERVER_AUTH}):
+            assert start("win32", store=[(der, "x509_asn", trust)]) == str(bundle)
+            assert self._roots(bundle) == self._roots(certifi.where()) | {der}
+            bundle.write_text("stale")
+
+    def test_windows_leaves_out_untrusted_and_malformed_entries(self, start, bundle, caplog):
+        der = ssl.PEM_cert_to_DER_cert(PRIVATE_ROOT)
+        store = [
+            (der, "x509_asn", {"1.3.6.1.5.5.7.3.4"}),  # e-mail only
+            (der, "pkcs_7_asn", True),
+            (b"not a certificate", "x509_asn", True),
+        ]
+        assert start("win32", store=store) == str(bundle)
+        assert self._roots(bundle) == self._roots(certifi.where())
+        assert caplog.text.count("malformed certificate") == 1
+
+    def test_unchanged_bundle_is_not_replaced(self, start, bundle, monkeypatch):
+        start("win32")
+        monkeypatch.setattr("os.replace", MagicMock(side_effect=PermissionError))
+        assert start("win32") == str(bundle)
+
+    def test_windows_keeps_a_ca_file_mpv_already_has(self, start, bundle):
+        assert start("win32", initial="existing.pem") == "existing.pem"
+        assert not bundle.exists()
+
+    @pytest.mark.parametrize("platform", ["linux", "darwin"])
+    def test_other_platforms_keep_the_default(self, start, bundle, platform):
+        assert start(platform) == ""
+        assert not bundle.exists()
+
+    @pytest.mark.parametrize("platform", ["win32", "linux", "darwin"])
+    def test_configured_bundle_wins_everywhere(self, start, bundle, root_file, platform):
+        got = start(platform, ca_bundle=str(root_file), initial="existing.pem")
+        assert got == str(root_file)
+        assert not bundle.exists()
+
+    def test_ssl_cert_file_wins_over_ca_bundle(self, start, root_file, tmp_path, monkeypatch):
+        env = tmp_path / "env.pem"
+        env.write_text(PRIVATE_ROOT)
+        monkeypatch.setenv("SSL_CERT_FILE", str(env))
+        assert start("linux", ca_bundle=str(root_file)) == str(env)
+
+    @pytest.mark.parametrize("bad", ["missing.pem", "~no_such_user_243/ca.pem", "empty"])
+    def test_unusable_path_is_ignored_with_a_warning(
+        self, start, bundle, root_file, tmp_path, monkeypatch, caplog, bad
+    ):
+        if bad == "empty":
+            (tmp_path / "empty.pem").touch()
+            bad = str(tmp_path / "empty.pem")
+        monkeypatch.setenv("SSL_CERT_FILE", bad)
+        assert start("linux") == ""
+        assert "Ignoring unusable CA bundle" in caplog.text
+        assert start("linux", ca_bundle=str(root_file)) == str(root_file)
+        assert start("win32") == str(bundle)
+
+    @pytest.mark.parametrize(
+        "failure", ["certifi", "corrupt", "store", "write", "replace", "get", "set"]
+    )
+    def test_failure_keeps_the_default_and_warns(self, start, bundle, monkeypatch, caplog, failure):
+        kwargs = {}
+        if failure == "certifi":
+            monkeypatch.setitem(sys.modules, "certifi", None)
+        elif failure == "corrupt":
+            broken = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+            monkeypatch.setattr(certifi, "contents", lambda: broken)
+        elif failure == "store":
+            kwargs["store"] = MagicMock(side_effect=PermissionError)
+        elif failure == "write":
+
+            def disk_full(fd, _mode):
+                os.close(fd)
+                raise OSError("disk full")
+
+            monkeypatch.setattr("os.fdopen", disk_full)
+        elif failure == "replace":
+            monkeypatch.setattr("os.replace", MagicMock(side_effect=PermissionError))
+        else:
+            kwargs[f"fail_{failure}"] = True
+        assert start("win32", **kwargs) == ""
+        assert "Could not set a CA bundle for playback" in caplog.text
+        assert not list(bundle.parent.glob("*.tmp"))
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="reads the real Windows store")
+    def test_real_windows_store_builds_a_loadable_bundle(self, bundle):
+        from ytm_player.services.player import _build_windows_ca_file
+
+        built = self._roots(_build_windows_ca_file())
+        assert self._roots(certifi.where()) <= built
+
+        windows = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        for der, encoding, trust in ssl.enum_certificates("ROOT"):  # type: ignore[attr-defined]
+            if encoding == "x509_asn" and (trust is True or SERVER_AUTH in trust):
+                windows.load_verify_locations(cadata=der)
+        roots = set(windows.get_ca_certs(binary_form=True))
+        assert roots
+        assert roots <= built
