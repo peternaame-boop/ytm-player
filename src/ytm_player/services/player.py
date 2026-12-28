@@ -8,7 +8,9 @@ import ipaddress
 import locale
 import logging
 import os
+import ssl
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -17,6 +19,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from ytm_player.config.paths import CA_BUNDLE_FILE
 from ytm_player.services.macos_app import hide_dock_icon
 from ytm_player.services.yt_dlp_options import normalize_cafile
 from ytm_player.utils.compat import StrEnum, auto
@@ -167,25 +170,79 @@ def _bind_address(url: str) -> str | None:
     return "0.0.0.0" if version == 4 else "::"
 
 
-def _resolve_tls_ca_file(ca_bundle: str | None) -> tuple[str | None, bool]:
-    """Return ``(ca_path, is_explicit)`` for mpv's FFmpeg TLS backend.
+def _usable_ca_file(value: str | None) -> str | None:
+    """Return the expanded CA bundle path, or None when it is unset or unusable.
 
-    Explicit ``SSL_CERT_FILE`` / ``[yt_dlp] ca_bundle`` settings apply on every
-    platform. On Windows, when neither is set, fall back to ``certifi`` so
-    FFmpeg's OpenSSL backend has a CA store when ``curl-enabled=no`` (#243).
+    mpv given a broken ``tls-ca-file`` trusts nothing, so every stream would fail.
     """
-    explicit = normalize_cafile(os.environ.get("SSL_CERT_FILE")) or normalize_cafile(ca_bundle)
-    if explicit:
-        return explicit, True
-    if sys.platform == "win32":
-        try:
-            import certifi
+    try:
+        path = normalize_cafile(value)
+        if path:
+            ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cafile=path)
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.warning("Ignoring unusable CA bundle %s for playback: %s", value, exc)
+        return None
+    return path
 
-            ca = certifi.where()
-        except Exception:
-            return None, False
-        return (ca or None), False
-    return None, False
+
+def _build_windows_ca_file() -> str:
+    """Write certifi's roots plus the Windows ROOT store to one PEM file.
+
+    FFmpeg stops reading the Windows store once it is given a CA file, so
+    certifi alone would drop roots that a company or the user installed.
+    """
+    import certifi
+
+    check = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    pems = [certifi.contents()]
+    for der, encoding, trust in ssl.enum_certificates("ROOT"):  # type: ignore[attr-defined]
+        if encoding != "x509_asn":
+            continue
+        if trust is not True and ssl.Purpose.SERVER_AUTH.oid not in trust:
+            continue
+        try:
+            # One malformed entry would make OpenSSL reject the whole file.
+            check.load_verify_locations(cadata=der)
+        except (ssl.SSLError, ValueError):
+            logger.warning("Skipping a malformed certificate in the Windows ROOT store")
+            continue
+        pems.append(ssl.DER_cert_to_PEM_cert(der))
+    pem = "\n".join(pems)
+    ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=pem)
+    data = pem.encode()
+
+    # Unchanged is the usual case, and Windows refuses to replace a file that
+    # another running instance has open.
+    if CA_BUNDLE_FILE.is_file() and CA_BUNDLE_FILE.read_bytes() == data:
+        return str(CA_BUNDLE_FILE)
+    CA_BUNDLE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=CA_BUNDLE_FILE.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, CA_BUNDLE_FILE)
+    except OSError:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return str(CA_BUNDLE_FILE)
+
+
+def _configure_tls_ca_file(instance: Any, ca_bundle: str | None) -> None:
+    """Give mpv a CA bundle where its own default is not enough (#243).
+
+    A usable ``SSL_CERT_FILE`` or ``[yt_dlp] ca_bundle`` applies on every
+    platform. Otherwise only Windows needs one: ``curl-enabled=no`` routes
+    streams through FFmpeg, whose older OpenSSL builds can lack default roots
+    there. On failure mpv keeps its default.
+    """
+    ca_file = _usable_ca_file(os.environ.get("SSL_CERT_FILE")) or _usable_ca_file(ca_bundle)
+    try:
+        if not ca_file and sys.platform == "win32" and not instance["tls-ca-file"]:
+            ca_file = _build_windows_ca_file()
+        if ca_file:
+            instance["tls-ca-file"] = ca_file
+    except Exception:
+        logger.warning("Could not set a CA bundle for playback", exc_info=True)
 
 
 class PlayerEvent(StrEnum):
@@ -347,15 +404,7 @@ class Player:
         except AttributeError:
             logger.debug("curl-max-request-size not available on this mpv")
 
-        # Supply a CA bundle for mpv's FFmpeg TLS backend: explicit config/env
-        # always wins; on Windows fall back to certifi if tls-ca-file is empty (#243).
-        ca_file, is_explicit = _resolve_tls_ca_file(settings.yt_dlp.ca_bundle)
-        if ca_file:
-            try:
-                if is_explicit or not instance["tls-ca-file"]:
-                    instance["tls-ca-file"] = ca_file
-            except Exception:
-                logger.debug("Failed to set tls-ca-file")
+        _configure_tls_ca_file(instance, settings.yt_dlp.ca_bundle)
 
         # Enable gapless playback if configured.
         if settings.playback.gapless:

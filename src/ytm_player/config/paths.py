@@ -41,6 +41,9 @@ else:
         else (Path.home() / ".cache" / "ytm-player" / "cache.db")
     )
 
+# certifi plus the Windows ROOT store, rebuilt by services/player.py (Windows only).
+CA_BUNDLE_FILE = CACHE_DB.parent / "ca-bundle.pem"
+
 CONFIG_FILE = CONFIG_DIR / "config.toml"
 AUTH_FILE = CONFIG_DIR / "auth.json"
 ACCOUNT_FILE = CONFIG_DIR / "account.json"  # identity of the auth.json session
