@@ -19,6 +19,17 @@ logger = logging.getLogger(__name__)
 # app. Users can point at their own app via [discord] client_id in config.
 DEFAULT_DISCORD_CLIENT_ID = "1517429270115258490"
 
+# Maps [discord] status_display_type config values to pypresence.StatusDisplayType
+# enum member names (pypresence >= 4.5.0).
+_STATUS_DISPLAY_ATTRS: dict[str, str] = {
+    "name": "NAME",
+    "app": "NAME",
+    "artist": "STATE",
+    "state": "STATE",
+    "track": "DETAILS",
+    "details": "DETAILS",
+}
+
 
 class DiscordRPC:
     """Manages Discord Rich Presence connection and updates.
@@ -27,10 +38,20 @@ class DiscordRPC:
     Reconnects automatically if the connection drops.
     """
 
-    def __init__(self, client_id: str = "") -> None:
+    def __init__(self, client_id: str = "", status_display_type: str = "name") -> None:
         # Blank/whitespace falls back to the bundled app, so an empty config
         # value doesn't break RPC; `enabled = false` is the real off switch.
         self._client_id = client_id.strip() or DEFAULT_DISCORD_CLIENT_ID
+        normalized = status_display_type.strip().lower()
+        if normalized in _STATUS_DISPLAY_ATTRS:
+            self._status_display_type = normalized
+        else:
+            logger.warning(
+                "Unknown [discord] status_display_type %r; falling back to 'name'",
+                status_display_type,
+            )
+            self._status_display_type = "name"
+        self._warned_status_display = False
         self._rpc: object | None = None
         self._connected = False
         self._start_time: float = 0
@@ -132,6 +153,22 @@ class DiscordRPC:
             "large_text": (album or "YouTube Music")[:128],
             "start": int(self._start_time),
         }
+
+        try:
+            from pypresence import StatusDisplayType  # type: ignore[attr-defined]
+
+            display_attr = _STATUS_DISPLAY_ATTRS[self._status_display_type]
+            display_value = getattr(StatusDisplayType, display_attr, None)
+            if display_value is not None:
+                kwargs["status_display_type"] = display_value
+        except (ImportError, AttributeError):
+            if self._status_display_type != "name" and not self._warned_status_display:
+                logger.warning(
+                    "pypresence lacks StatusDisplayType (requires >= 4.5.0); "
+                    "ignoring [discord] status_display_type=%r",
+                    self._status_display_type,
+                )
+                self._warned_status_display = True
 
         if duration > 0:
             kwargs["end"] = int(self._start_time + duration)

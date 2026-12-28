@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+**New features**
+
+- Add `[discord] status_display_type` (`"name"`, `"artist"`, or `"track"`) to control whether Discord Rich Presence displays `"YouTube Music"`, the artist name, or the song title when `pypresence>=4.5.0` is installed ([#237](https://github.com/peternaame-boop/ytm-player/issues/237)).
+
 **Fixes**
 
 - Tracks play again on Windows with libmpv builds whose FFmpeg cannot read the Windows certificate store. Playback there now trusts the certifi roots plus the Windows ones. On every platform it also uses `ca_bundle` or `SSL_CERT_FILE` when set, and playback ignores one that cannot be loaded ([#243](https://github.com/peternaame-boop/ytm-player/issues/243)). Thanks to @inanitynoupcase ([#244](https://github.com/peternaame-boop/ytm-player/pull/244)).

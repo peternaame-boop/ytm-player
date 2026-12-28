@@ -43,6 +43,7 @@ class TestPhase2Fields:
         d = DiscordSettings()
         assert d.enabled is False
         assert d.client_id == ""
+        assert d.status_display_type == "name"
 
     def test_lastfm_defaults(self):
         lf = LastFMSettings()
@@ -73,11 +74,13 @@ class TestPhase2Fields:
         s = Settings()
         s.discord.enabled = True
         s.discord.client_id = "1234567890"
+        s.discord.status_display_type = "artist"
         s.save(path)
 
         loaded = Settings.load(path)
         assert loaded.discord.enabled is True
         assert loaded.discord.client_id == "1234567890"
+        assert loaded.discord.status_display_type == "artist"
 
 
 class TestLyricsSettings:
