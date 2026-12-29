@@ -7,6 +7,7 @@ import logging
 from typing import TYPE_CHECKING, Any, cast
 
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Vertical
 from textual.widgets import Input, Label, ListItem, ListView, Static
 from textual.worker import Worker, WorkerState
@@ -84,6 +85,11 @@ class PlaylistPicker(BasePopup[str | None]):
 
     Returns the playlist ID on success, or ``None`` if cancelled.
     """
+
+    BINDINGS = [
+        Binding("j", "cursor_down", "Down", show=False),
+        Binding("k", "cursor_up", "Up", show=False),
+    ]
 
     DEFAULT_CSS = """
     PlaylistPicker > Vertical {
@@ -247,6 +253,20 @@ class PlaylistPicker(BasePopup[str | None]):
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "filter-input":
             self._populate_list(event.value, focus=False)
+
+    # ── Navigation ──────────────────────────────────────────────────
+
+    def action_cursor_down(self) -> None:
+        """Move selection down when focus is not in the filter input."""
+        if isinstance(self.focused, Input):
+            return
+        self.query_one("#playlist-list", ListView).action_cursor_down()
+
+    def action_cursor_up(self) -> None:
+        """Move selection up when focus is not in the filter input."""
+        if isinstance(self.focused, Input):
+            return
+        self.query_one("#playlist-list", ListView).action_cursor_up()
 
     # ── Selection ───────────────────────────────────────────────────
 
