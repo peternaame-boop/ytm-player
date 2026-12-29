@@ -89,10 +89,16 @@ cookie_browser = ""          # Optional: browser to read cookies from for `ytm s
                              # automatic renewal (brave, chrome, chromium, firefox, zen, ...).
                              # Empty = auto-detect.
 ca_bundle = ""               # Optional: path to a custom CA cert bundle for SSL-inspecting
-                             # corporate proxies (Zscaler, Netskope, etc.)
+                             # corporate proxies (Zscaler, Netskope, etc.). Also used for playback,
+                             # where it can replace the default roots, so include every root you
+                             # need. SSL_CERT_FILE takes precedence. See below for Windows.
 remote_components = ""       # Optional: ejs:npm/ejs:github (enables remote JS component downloads)
 js_runtimes = ""             # Optional: bun, bun:/path/to/bun, node, quickjs, etc.
 ```
+
+On Windows, when neither `ca_bundle` nor `SSL_CERT_FILE` is usable, playback trusts the certifi
+roots plus the trusted roots in the Windows ROOT store. They are read when ytm-player starts, so
+restart it after changing a certificate. The Windows list of disallowed certificates is not applied.
 
 Streaming is anonymous by default: yt-dlp resolves stream URLs without any cookies, which works
 without extra software. `ytm setup` (and the automatic session refresh) also writes the
